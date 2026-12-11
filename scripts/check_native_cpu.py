@@ -16,6 +16,11 @@ def sha256(path):
     return value.hexdigest()
 
 
+def require(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, required=True)
@@ -40,6 +45,7 @@ def main():
             report['emulator_version'] = subprocess.run([emulator, '--version'], capture_output=True,
                 text=True, check=True, timeout=30).stdout.splitlines()[0]
             def run(name, executable, arguments, guest_cpu='core2duo', environment=None):
+                report['last_case'] = name
                 result = subprocess.run([emulator, '-cpu', guest_cpu, executable, *arguments],
                                         capture_output=True, check=False, timeout=30, env=environment)
                 report['cases'][name] = {'exit_code': result.returncode, 'guest_cpu': guest_cpu,
@@ -49,18 +55,18 @@ def main():
             doctor = run('doctor', binary, ['doctor', '--json'])
             cpu = json.loads(doctor.stdout)['cpu']
             report['emulated_cpu'] = cpu
-            assert doctor.returncode == 0 and cpu['native_profile'] == 'x86-avx2'
-            assert not cpu['native_compatible'] and 'avx2' in cpu['missing_cpu_os_capabilities']
+            require(doctor.returncode == 0 and cpu['native_profile'] == 'x86-avx2', "CPU admission contract: doctor.returncode == 0 and cpu['native_profile'] == 'x86-avx2'")
+            require(not cpu['native_compatible'] and 'avx2' in cpu['missing_cpu_os_capabilities'], "CPU admission contract: not cpu['native_compatible'] and 'avx2' in cpu['missing_cpu_os_capabilities']")
             spoofed = run('runtime_profile_cannot_override_build', binary, ['doctor', '--json'],
                           environment={**os.environ, 'LLMBRIDGE_CPU_PROFILE': 'baseline'})
             spoofed_cpu = json.loads(spoofed.stdout)['cpu']
-            assert spoofed.returncode == 0 and spoofed_cpu['native_profile'] == 'x86-avx2'
-            assert not spoofed_cpu['native_compatible']
+            require(spoofed.returncode == 0 and spoofed_cpu['native_profile'] == 'x86-avx2', "CPU admission contract: spoofed.returncode == 0 and spoofed_cpu['native_profile'] == 'x86-avx2'")
+            require(not spoofed_cpu['native_compatible'], "CPU admission contract: not spoofed_cpu['native_compatible']")
             no_xsave = run('avx_without_os_state', binary, ['doctor', '--json'], 'Haswell,-xsave')
             no_xsave_cpu = json.loads(no_xsave.stdout)['cpu']
             report['avx_without_os_state_cpu'] = no_xsave_cpu
-            assert no_xsave.returncode == 0 and not no_xsave_cpu['native_compatible']
-            assert not no_xsave_cpu['capabilities']['avx']
+            require(no_xsave.returncode == 0 and not no_xsave_cpu['native_compatible'], "CPU admission contract: no_xsave.returncode == 0 and not no_xsave_cpu['native_compatible']")
+            require(not no_xsave_cpu['capabilities']['avx'], "CPU admission contract: not no_xsave_cpu['capabilities']['avx']")
             for name, command in [
                 ('resident', ['chat', '/absent-cpu-fixture.gguf', '--prompt', 'fixture']),
                 ('streamed', ['chat', '/absent-cpu-fixture.gguf', '--prompt', 'fixture', '--backend', 'streamed']),
@@ -72,18 +78,19 @@ def main():
                 ('resumable_batch', ['batch', '/absent-cpu-fixture.gguf', '--input', '/absent-resume-input.txt', '--output-dir', '/absent-resume-output', '--sha256', '0' * 64, '--resumable']),
                 ('plan', ['plan', '/absent-cpu-fixture.gguf'])]:
                 result = run(name, binary, command)
-                assert result.returncode == 1 and not result.stdout
-                assert b'native CPU incompatible' in result.stderr
+                require(result.returncode == 1 and not result.stdout, "CPU admission contract: result.returncode == 1 and not result.stdout")
+                require(b'native CPU incompatible' in result.stderr, "CPU admission contract: b'native CPU incompatible' in result.stderr")
             result = run('library_entry_paths', contract, [])
-            assert result.returncode == 0
-            assert b'twenty Rust native execution/probe paths rejected before FFI: PASS' in result.stdout
+            require(result.returncode == 0, "CPU admission contract: result.returncode == 0")
+            require(b'twenty Rust native execution/probe paths rejected before FFI: PASS' in result.stdout, "CPU admission contract: b'twenty Rust native execution/probe paths rejected before FFI: PASS' in result.stdout")
             report['library_paths_checked'] = 20
             report['pass'] = True
         except (OSError, subprocess.SubprocessError, ValueError, AssertionError, KeyError, IndexError) as error:
             report['error'] = type(error).__name__ + ': ' + str(error)
         json.dump(report, destination, indent=2)
         destination.write('\n')
-    print(json.dumps({'pass': report['pass'], 'report': str(args.output)}))
+    print(json.dumps({'pass': report['pass'], 'report': str(args.output),
+                      'last_case': report.get('last_case'), 'error': report.get('error')}))
     return 0 if report['pass'] else 1
 
 
