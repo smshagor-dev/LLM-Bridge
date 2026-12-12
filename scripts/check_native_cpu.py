@@ -21,6 +21,20 @@ def require(condition, message):
         raise AssertionError(message)
 
 
+def doctor_cpu(result, name):
+    # Check the process before parsing: a guest SIGILL may produce no JSON.
+    require(result.returncode == 0,
+            f"{name}: doctor exited with code {result.returncode}; "
+            f"stdout bytes={len(result.stdout)}, stderr bytes={len(result.stderr)}")
+    try:
+        payload = json.loads(result.stdout)
+    except (ValueError, UnicodeError) as error:
+        raise AssertionError(f"{name}: doctor returned invalid JSON: {error}") from error
+    require(isinstance(payload, dict) and isinstance(payload.get('cpu'), dict),
+            f"{name}: doctor JSON missing CPU object")
+    return payload['cpu']
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, required=True)
@@ -53,17 +67,17 @@ def main():
                     'stderr_sha256': hashlib.sha256(result.stderr).hexdigest()}
                 return result
             doctor = run('doctor', binary, ['doctor', '--json'])
-            cpu = json.loads(doctor.stdout)['cpu']
+            cpu = doctor_cpu(doctor, 'doctor')
             report['emulated_cpu'] = cpu
             require(doctor.returncode == 0 and cpu['native_profile'] == 'x86-avx2', "CPU admission contract: doctor.returncode == 0 and cpu['native_profile'] == 'x86-avx2'")
             require(not cpu['native_compatible'] and 'avx2' in cpu['missing_cpu_os_capabilities'], "CPU admission contract: not cpu['native_compatible'] and 'avx2' in cpu['missing_cpu_os_capabilities']")
             spoofed = run('runtime_profile_cannot_override_build', binary, ['doctor', '--json'],
                           environment={**os.environ, 'LLMBRIDGE_CPU_PROFILE': 'baseline'})
-            spoofed_cpu = json.loads(spoofed.stdout)['cpu']
+            spoofed_cpu = doctor_cpu(spoofed, 'runtime_profile_cannot_override_build')
             require(spoofed.returncode == 0 and spoofed_cpu['native_profile'] == 'x86-avx2', "CPU admission contract: spoofed.returncode == 0 and spoofed_cpu['native_profile'] == 'x86-avx2'")
             require(not spoofed_cpu['native_compatible'], "CPU admission contract: not spoofed_cpu['native_compatible']")
             no_xsave = run('avx_without_os_state', binary, ['doctor', '--json'], 'Haswell,-xsave')
-            no_xsave_cpu = json.loads(no_xsave.stdout)['cpu']
+            no_xsave_cpu = doctor_cpu(no_xsave, 'avx_without_os_state')
             report['avx_without_os_state_cpu'] = no_xsave_cpu
             require(no_xsave.returncode == 0 and not no_xsave_cpu['native_compatible'], "CPU admission contract: no_xsave.returncode == 0 and not no_xsave_cpu['native_compatible']")
             require(not no_xsave_cpu['capabilities']['avx'], "CPU admission contract: not no_xsave_cpu['capabilities']['avx']")
